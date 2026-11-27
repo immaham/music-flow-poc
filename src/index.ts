@@ -17,11 +17,28 @@ bot.catch((error) => {
   console.error("Bot error:", error);
 });
 
-process.once("SIGINT", () => bot.stop());
-process.once("SIGTERM", () => bot.stop());
+process.once("SIGINT", async () => {
+  console.log("SIGINT received");
+
+  await bot.stop();
+
+  console.log("Bot stopped");
+});
+
+process.once("SIGTERM", async () => {
+  console.log("SIGTERM received");
+
+  await bot.stop();
+
+  console.log("Bot stopped");
+});
+
+console.log("Before bot.start");
 
 await bot.start({
   onStart: (botInfo) => {
     console.log(`Bot @${botInfo.username} is running`);
   },
 });
+
+console.log("After bot.start");

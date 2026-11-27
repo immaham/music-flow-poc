@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { Bot } from "grammy";
+import { mapAudioToMusic } from "./mappers/audio.mapper.js";
 
 const token = process.env.BOT_TOKEN;
 
@@ -11,6 +12,21 @@ const bot = new Bot(token);
 
 bot.command("start", async (ctx) => {
   await ctx.reply("Welcome to MusicFlow! 🎵");
+});
+
+bot.on("message:audio", async (ctx) => {
+  const audio = ctx.message.audio;
+
+  const music = mapAudioToMusic(audio);
+
+  console.log("Music metadata:");
+  console.dir(music, { depth: null });
+
+  await ctx.reply(
+    `🎵 ${music.title}\n` +
+      `👤 ${music.artist}\n` +
+      `⏱ ${music.duration} seconds`,
+  );
 });
 
 bot.catch((error) => {

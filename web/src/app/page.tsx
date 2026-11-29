@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Music } from "@/types/music";
 import { authenticateTelegram } from "@/lib/telegram-auth";
 
@@ -160,36 +160,39 @@ export default function Home() {
     };
   }, []);
 
-  async function playTrack(track: Music) {
-    if (!authenticated) return;
-    const audio = audioRef.current;
+  const playTrack = useCallback(
+    async (track: Music) => {
+      if (!authenticated) return;
+      const audio = audioRef.current;
 
-    if (!audio) return;
+      if (!audio) return;
 
-    setError(null);
+      setError(null);
 
-    if (currentTrack?.telegramFileUniqueId !== track.telegramFileUniqueId) {
-      setCurrentTrack(track);
-      setCurrentTime(0);
-      setDuration(track.duration);
+      if (currentTrack?.telegramFileUniqueId !== track.telegramFileUniqueId) {
+        setCurrentTrack(track);
+        setCurrentTime(0);
+        setDuration(track.duration);
 
-      audio.src = `/api/music/${encodeURIComponent(
-        track.telegramFileUniqueId,
-      )}/stream`;
-    }
-
-    try {
-      await audio.play();
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") {
-        return;
+        audio.src = `/api/music/${encodeURIComponent(
+          track.telegramFileUniqueId,
+        )}/stream`;
       }
 
-      setError("Unable to play this track");
-    }
-  }
+      try {
+        await audio.play();
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") {
+          return;
+        }
 
-  function togglePlayback() {
+        setError("Unable to play this track");
+      }
+    },
+    [authenticated, currentTrack],
+  );
+
+  const togglePlayback = useCallback(() => {
     const audio = audioRef.current;
 
     if (!audio) return;
@@ -207,37 +210,41 @@ export default function Home() {
     } else {
       audio.pause();
     }
-  }
+  }, [currentTrack, musicList, playTrack]);
 
-  function changeTrack(direction: number) {
-    if (musicList.length === 0) return;
+  const changeTrack = useCallback(
+    (direction: number) => {
+      if (musicList.length === 0) return;
 
-    const currentIndex = musicList.findIndex(
-      (music) =>
-        music.telegramFileUniqueId === currentTrack?.telegramFileUniqueId,
-    );
+      const currentIndex = musicList.findIndex(
+        (music) =>
+          music.telegramFileUniqueId === currentTrack?.telegramFileUniqueId,
+      );
 
-    const nextIndex =
-      currentIndex === -1
-        ? 0
-        : (currentIndex + direction + musicList.length) % musicList.length;
+      const nextIndex =
+        currentIndex === -1
+          ? 0
+          : (currentIndex + direction + musicList.length) % musicList.length;
 
-    const nextTrack = musicList[nextIndex];
+      const nextTrack = musicList[nextIndex];
 
-    if (nextTrack) {
-      void playTrack(nextTrack);
-    }
-  }
+      if (nextTrack) {
+        void playTrack(nextTrack);
+      }
+    },
+    [currentTrack, musicList, playTrack],
+  );
 
-  function seek(value: number) {
+  const seek = useCallback((value: number) => {
     const audio = audioRef.current;
 
-    if (!audio || !Number.isFinite(audio.duration)) return;
+    if (!audio || !Number.isFinite(audio.duration) || !Number.isFinite(value))
+      return;
 
-    audio.currentTime = value;
-
-    setCurrentTime(value);
-  }
+    const position = Math.max(0, Math.min(value, audio.duration));
+    audio.currentTime = position;
+    setCurrentTime(position);
+  }, []);
 
   function changeVolume(value: number) {
     setVolume(value);
@@ -246,6 +253,126 @@ export default function Home() {
       audioRef.current.volume = value;
     }
   }
+
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
+    session.metadata =
+      authenticated && currentTrack && typeof MediaMetadata !== "undefined"
+        ? new MediaMetadata({
+            title: currentTrack.title,
+            artist: currentTrack.artist,
+            album: "MusicFlow",
+          })
+        : null;
+    return () => {
+      session.metadata = null;
+    };
+  }, [authenticated, currentTrack]);
+
+  useEffect(() => {
+    if (!("mediaSession" in navigator) || !authenticated || !musicList.length)
+      return;
+    const session = navigator.mediaSession;
+    const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
+      [
+        "play",
+        () => {
+          const track = currentTrack ?? musicList[0];
+          if (track) void playTrack(track);
+        },
+      ],
+      ["pause", () => audioRef.current?.pause()],
+      ["previoustrack", () => changeTrack(-1)],
+      ["nexttrack", () => changeTrack(1)],
+      [
+        "seekbackward",
+        (details) => {
+          const audio = audioRef.current;
+          if (audio) seek(audio.currentTime - (details.seekOffset ?? 10));
+        },
+      ],
+      [
+        "seekforward",
+        (details) => {
+          const audio = audioRef.current;
+          if (audio) seek(audio.currentTime + (details.seekOffset ?? 10));
+        },
+      ],
+      [
+        "seekto",
+        (details) => {
+          if (typeof details.seekTime === "number") seek(details.seekTime);
+        },
+      ],
+    ];
+    const registered: MediaSessionAction[] = [];
+    for (const [action, handler] of handlers) {
+      try {
+        session.setActionHandler(action, handler);
+        registered.push(action);
+      } catch {
+        /* Unsupported action on this platform. */
+      }
+    }
+    return () => {
+      for (const action of registered) {
+        try {
+          session.setActionHandler(action, null);
+        } catch {
+          /* Unsupported action. */
+        }
+      }
+    };
+  }, [authenticated, currentTrack, musicList, playTrack, changeTrack, seek]);
+
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    navigator.mediaSession.playbackState =
+      !authenticated || !currentTrack
+        ? "none"
+        : isPlaying
+          ? "playing"
+          : "paused";
+  }, [authenticated, currentTrack, isPlaying]);
+
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
+    return () => {
+      session.playbackState = "none";
+      try {
+        session.setPositionState();
+      } catch {
+        /* Unsupported API. */
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const audio = audioRef.current;
+    const session = navigator.mediaSession;
+    try {
+      if (
+        !authenticated ||
+        !currentTrack ||
+        !audio ||
+        !Number.isFinite(audio.duration) ||
+        audio.duration <= 0
+      ) {
+        session.setPositionState();
+        return;
+      }
+      session.setPositionState({
+        duration: audio.duration,
+        position: Math.max(0, Math.min(audio.currentTime, audio.duration)),
+        playbackRate: audio.playbackRate,
+      });
+    } catch {
+      /* Position state is not supported on every platform. */
+    }
+  }, [authenticated, currentTrack, currentTime, duration, isPlaying]);
 
   return (
     <main className="min-h-screen bg-zinc-950 text-white">

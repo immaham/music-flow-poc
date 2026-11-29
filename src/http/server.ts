@@ -9,6 +9,20 @@ import { pipeline } from "node:stream/promises";
 
 import type { MusicStreamService } from "../services/music-stream.service.js";
 import type { MusicRepository } from "../repositories/music.repository.js";
+import {
+  type SessionService,
+  SessionLimitError,
+} from "../auth/session.service.js";
+import { validateTelegramInitData } from "../auth/telegram-auth.js";
+
+import {
+  createSessionCookie,
+  clearSessionCookie,
+  readSessionCookie,
+} from "../auth/auth-cookie.js";
+import { ReplayService } from "../auth/replay.service.js";
+import { readJsonBody, RequestBodyError } from "./request-body.js";
+import { toPublicMusic } from "../dto/music.dto.js";
 
 const UPSTREAM_TIMEOUT_MS = 15_000;
 
@@ -27,8 +41,12 @@ function sendJson(
 export function createHttpServer(
   musicRepository: MusicRepository,
   musicStreamService: MusicStreamService,
+  sessionService: SessionService,
+  botToken: string,
 ) {
   const activeStreams = new Set<AbortController>();
+
+  const replayService = new ReplayService();
 
   async function handleRequest(
     req: IncomingMessage,
@@ -38,11 +56,136 @@ export function createHttpServer(
 
     const pathname = url.pathname;
 
-    const userId = 0;
+    res.setHeader("Cache-Control", "no-store");
 
-    if (pathname === "/music" || pathname.startsWith("/music/")) {
+    if (pathname === "/health" && req.method === "GET") {
+      return sendJson(res, 200, {
+        status: "ok",
+      });
+    }
+
+    if (pathname === "/auth/telegram" && req.method === "POST") {
+      let body: unknown;
+
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        if (error instanceof RequestBodyError) {
+          res.setHeader("Connection", "close");
+
+          return sendJson(res, error.statusCode, {
+            error: error.message,
+          });
+        }
+
+        throw error;
+      }
+
+      if (
+        typeof body !== "object" ||
+        body === null ||
+        !("initData" in body) ||
+        typeof body.initData !== "string"
+      ) {
+        return sendJson(res, 400, {
+          error: "Invalid Request Body",
+        });
+      }
+
+      const user = validateTelegramInitData(body.initData, botToken);
+
+      if (!user) {
+        return sendJson(res, 401, {
+          error: "Invalid Telegram Authentication",
+        });
+      }
+
+      const hash = new URLSearchParams(body.initData)
+        .get("hash")!
+        .toLowerCase();
+
+      const previousToken = readSessionCookie(req.headers.cookie);
+
+      const previousUserId = previousToken
+        ? sessionService.validate(previousToken)
+        : null;
+
+      if (replayService.has(hash)) {
+        if (previousUserId === user.id) {
+          return sendJson(res, 200, {
+            user: {
+              id: user.id,
+              firstName: user.first_name,
+            },
+          });
+        }
+
+        return sendJson(res, 409, {
+          error: "Telegram authentication already used",
+        });
+      }
+
+      let sessionToken: string;
+
+      try {
+        sessionToken = sessionService.create(user.id);
+      } catch (error) {
+        if (error instanceof SessionLimitError) {
+          return sendJson(res, 503, {
+            error: "Session capacity exceeded",
+          });
+        }
+
+        throw error;
+      }
+
+      if (!replayService.remember(hash)) {
+        sessionService.revoke(sessionToken);
+
+        return sendJson(res, 503, {
+          error: "Authentication capacity exceeded",
+        });
+      }
+
+      if (previousToken) {
+        sessionService.revoke(previousToken);
+      }
+
+      res.setHeader("Set-Cookie", createSessionCookie(sessionToken));
+
+      return sendJson(res, 200, {
+        user: {
+          id: user.id,
+          firstName: user.first_name,
+        },
+      });
+    }
+
+    const sessionToken = readSessionCookie(req.headers.cookie);
+
+    const userId = sessionToken ? sessionService.validate(sessionToken) : null;
+
+    if (userId === null) {
       return sendJson(res, 401, {
         error: "Authentication Required",
+      });
+    }
+
+    if (pathname === "/auth/me" && req.method === "GET") {
+      return sendJson(res, 200, {
+        userId,
+      });
+    }
+
+    if (pathname === "/auth/logout" && req.method === "POST") {
+      if (sessionToken) {
+        sessionService.revoke(sessionToken);
+      }
+
+      res.setHeader("Set-Cookie", clearSessionCookie());
+
+      return sendJson(res, 200, {
+        success: true,
       });
     }
 
@@ -54,16 +197,13 @@ export function createHttpServer(
       });
     }
 
-    if (pathname === "/health") {
-      return sendJson(res, 200, {
-        status: "ok",
-      });
-    }
-
     if (pathname === "/music") {
-      return sendJson(res, 200, musicRepository.findAll(userId));
+      return sendJson(
+        res,
+        200,
+        musicRepository.findAll(userId).map(toPublicMusic),
+      );
     }
-
     const streamMatch = pathname.match(/^\/music\/([a-zA-Z0-9_-]+)\/stream$/);
 
     const streamMusicId = streamMatch?.[1];
@@ -264,7 +404,7 @@ export function createHttpServer(
         });
       }
 
-      return sendJson(res, 200, music);
+      return sendJson(res, 200, toPublicMusic(music));
     }
 
     return sendJson(res, 404, {

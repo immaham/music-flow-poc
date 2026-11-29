@@ -1,10 +1,19 @@
 import { randomBytes } from "node:crypto";
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_SESSIONS = 10_000;
+const MAX_SESSIONS_PER_USER = 5;
 
 interface Session {
   userId: number;
   expiresAt: number;
+}
+
+export class SessionLimitError extends Error {
+  constructor() {
+    super("Session limit exceeded");
+    this.name = "SessionLimitError";
+  }
 }
 
 export class SessionService {
@@ -12,6 +21,22 @@ export class SessionService {
 
   create(userId: number): string {
     this.removeExpiredSessions();
+
+    const userSessions = [...this.sessions.entries()].filter(
+      ([, session]) => session.userId === userId,
+    );
+
+    if (userSessions.length >= MAX_SESSIONS_PER_USER) {
+      const oldest = userSessions[0];
+
+      if (oldest) {
+        this.sessions.delete(oldest[0]);
+      }
+    }
+
+    if (this.sessions.size >= MAX_SESSIONS) {
+      throw new SessionLimitError();
+    }
 
     const token = randomBytes(32).toString("hex");
 
@@ -32,7 +57,6 @@ export class SessionService {
 
     if (session.expiresAt <= Date.now()) {
       this.sessions.delete(token);
-
       return null;
     }
 

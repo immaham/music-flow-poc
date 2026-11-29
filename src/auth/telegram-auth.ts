@@ -26,6 +26,16 @@ export function validateTelegramInitData(
     return null;
   }
 
+  for (const [key, value] of params.entries()) {
+    if (!/^[a-zA-Z0-9_]+$/.test(key)) {
+      return null;
+    }
+
+    if (/[\r\n]/.test(value)) {
+      return null;
+    }
+  }
+
   const hash = params.get("hash");
 
   if (!hash || !/^[a-fA-F0-9]{64}$/.test(hash)) {

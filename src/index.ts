@@ -7,6 +7,7 @@ import { TelegramFileService } from "./services/telegram-file.service.js";
 import { MusicRepository } from "./repositories/music.repository.js";
 import { createHttpServer } from "./http/server.js";
 import { MusicStreamService } from "./services/music-stream.service.js";
+import { SessionService } from "./auth/session.service.js";
 
 const token = process.env.BOT_TOKEN;
 
@@ -25,11 +26,18 @@ const musicStreamService = new MusicStreamService(telegramFileService);
 
 const musicRepository = new MusicRepository();
 
+const sessionService = new SessionService();
+
 const {
   server: httpServer,
   abortActiveStreams,
   getActiveStreamCount,
-} = createHttpServer(musicRepository, musicStreamService);
+} = createHttpServer(
+  musicRepository,
+  musicStreamService,
+  sessionService,
+  token,
+);
 
 bot.command("start", async (ctx) => {
   await ctx.reply("Welcome to MusicFlow! 🎵");

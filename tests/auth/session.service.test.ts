@@ -57,3 +57,27 @@ test("rejects expired sessions", (t) => {
 
   assert.equal(service.validate(token), null);
 });
+
+test("limits active sessions per user", () => {
+  const service = new SessionService();
+
+  const tokens = Array.from({ length: 6 }, () => service.create(123));
+
+  assert.equal(service.validate(tokens[0]!), null);
+
+  for (const token of tokens.slice(1)) {
+    assert.equal(service.validate(token), 123);
+  }
+});
+
+test("session eviction does not affect other users", () => {
+  const service = new SessionService();
+
+  const otherUserToken = service.create(222);
+
+  for (let i = 0; i < 6; i++) {
+    service.create(111);
+  }
+
+  assert.equal(service.validate(otherUserToken), 222);
+});

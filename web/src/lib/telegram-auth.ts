@@ -7,13 +7,20 @@ interface AuthenticationResponse {
   user: AuthenticatedUser;
 }
 
-let authenticationPromise: Promise<AuthenticatedUser> | null = null;
+let authenticationPromise: Promise<AuthenticatedUser | null> | null = null;
 
-async function authenticate(): Promise<AuthenticatedUser> {
+async function authenticate(): Promise<AuthenticatedUser | null> {
   const webApp = window.Telegram?.WebApp;
 
   if (!webApp?.initData) {
-    throw new Error("Please open MusicFlow from the Telegram bot.");
+    const response = await fetch("/api/auth/me", {
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (response.status === 401) return null;
+    if (!response.ok) throw new Error("Unable to restore session");
+    const data: { userId: number } = await response.json();
+    return { id: data.userId, firstName: "Telegram User" };
   }
 
   webApp.ready();
@@ -44,7 +51,7 @@ async function authenticate(): Promise<AuthenticatedUser> {
   return data.user;
 }
 
-export function authenticateTelegram(): Promise<AuthenticatedUser> {
+export function authenticateTelegram(): Promise<AuthenticatedUser | null> {
   if (!authenticationPromise) {
     authenticationPromise = authenticate().catch((error) => {
       authenticationPromise = null;

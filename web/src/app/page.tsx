@@ -28,6 +28,26 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [authenticated, setAuthenticated] = useState(false);
   const [userName, setUserName] = useState<string | null>(null);
+  const [isMiniApp, setIsMiniApp] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  async function logout() {
+    setLoggingOut(true);
+    try {
+      const response = await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (!response.ok && response.status !== 401)
+        throw new Error("Logout failed");
+      audioRef.current?.pause();
+      window.location.replace("/");
+    } catch {
+      setError("Unable to log out. Please retry.");
+      setLoggingOut(false);
+    }
+  }
 
   async function loadMusic() {
     if (!authenticated) return;
@@ -58,7 +78,7 @@ export default function Home() {
         setCurrentTime(0);
         setDuration(0);
 
-        throw new Error("Session expired. Close and reopen MusicFlow.");
+        throw new Error("Session expired. Please sign in again.");
       }
 
       if (!response.ok) {
@@ -82,9 +102,17 @@ export default function Home() {
 
     async function initialize() {
       try {
+        setIsMiniApp(Boolean(window.Telegram?.WebApp?.initData));
         const user = await authenticateTelegram();
 
         if (controller.signal.aborted) return;
+        if (!user) {
+          if (new URLSearchParams(window.location.search).has("auth_error")) {
+            setError("Telegram login failed. Please try again.");
+            window.history.replaceState(null, "", "/");
+          }
+          return;
+        }
 
         const response = await fetch("/api/music", {
           cache: "no-store",
@@ -233,19 +261,39 @@ export default function Home() {
             </p>
           </div>
 
-          <button
-            onClick={() => void loadMusic()}
-            disabled={!authenticated || loading}
-            className="rounded-lg bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700 disabled:opacity-40"
-          >
-            Refresh
-          </button>
+          <div className="flex gap-2">
+            {authenticated && !isMiniApp && (
+              <button
+                onClick={() => void logout()}
+                disabled={loading || loggingOut}
+                className="rounded-lg bg-zinc-800 px-4 py-2 text-sm disabled:opacity-40"
+              >
+                Logout
+              </button>
+            )}
+            <button
+              onClick={() => void loadMusic()}
+              disabled={!authenticated || loading}
+              className="rounded-lg bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700 disabled:opacity-40"
+            >
+              Refresh
+            </button>
+          </div>
         </header>
 
         {error && (
           <div className="mb-5 rounded-lg bg-red-950 p-4 text-red-300">
             {error}
           </div>
+        )}
+
+        {!loading && !authenticated && !isMiniApp && (
+          <a
+            href="/api/auth/browser/login"
+            className="mb-6 inline-block rounded-lg bg-sky-600 px-5 py-3 font-semibold text-white"
+          >
+            Login with Telegram
+          </a>
         )}
 
         <h2 className="mb-4 text-lg font-semibold">

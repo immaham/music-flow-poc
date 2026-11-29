@@ -8,6 +8,8 @@ import { MusicRepository } from "./repositories/music.repository.js";
 import { createHttpServer } from "./http/server.js";
 import { MusicStreamService } from "./services/music-stream.service.js";
 import { SessionService } from "./auth/session.service.js";
+import { TelegramOidcService } from "./auth/telegram-oidc.service.js";
+import { BrowserAuthHandler } from "./auth/browser-auth.handler.js";
 
 const token = process.env.BOT_TOKEN;
 
@@ -28,6 +30,35 @@ const musicRepository = new MusicRepository();
 
 const sessionService = new SessionService();
 
+const clientId = process.env.TELEGRAM_CLIENT_ID;
+const clientSecret = process.env.TELEGRAM_CLIENT_SECRET;
+const appUrl = process.env.APP_URL;
+
+if (!clientId || !clientSecret || !appUrl) {
+  throw new Error("Missing Telegram OIDC configuration");
+}
+
+const publicUrl = new URL(appUrl);
+
+if (
+  publicUrl.protocol !== "https:" ||
+  publicUrl.username ||
+  publicUrl.password ||
+  publicUrl.pathname !== "/" ||
+  publicUrl.search ||
+  publicUrl.hash
+) {
+  throw new Error("APP_URL must be an HTTPS origin");
+}
+
+const oidcService = new TelegramOidcService({
+  clientId,
+  clientSecret,
+  redirectUri: new URL("/api/auth/browser/callback", publicUrl).toString(),
+});
+
+const browserAuthHandler = new BrowserAuthHandler(oidcService, sessionService);
+
 const {
   server: httpServer,
   abortActiveStreams,
@@ -37,6 +68,7 @@ const {
   musicStreamService,
   sessionService,
   token,
+  browserAuthHandler,
 );
 
 bot.command("start", async (ctx) => {

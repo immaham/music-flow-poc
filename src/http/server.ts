@@ -3,10 +3,8 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-
 import type { MusicStreamService } from "../services/music-stream.service.js";
 import type { MusicRepository } from "../repositories/music.repository.js";
 import {
@@ -14,7 +12,6 @@ import {
   SessionLimitError,
 } from "../auth/session.service.js";
 import { validateTelegramInitData } from "../auth/telegram-auth.js";
-
 import {
   createSessionCookie,
   clearSessionCookie,
@@ -23,6 +20,7 @@ import {
 import { ReplayService } from "../auth/replay.service.js";
 import { readJsonBody, RequestBodyError } from "./request-body.js";
 import { toPublicMusic } from "../dto/music.dto.js";
+import type { BrowserAuthHandler } from "../auth/browser-auth.handler.js";
 
 const UPSTREAM_TIMEOUT_MS = 15_000;
 
@@ -43,6 +41,7 @@ export function createHttpServer(
   musicStreamService: MusicStreamService,
   sessionService: SessionService,
   botToken: string,
+  browserAuthHandler?: BrowserAuthHandler,
 ) {
   const activeStreams = new Set<AbortController>();
 
@@ -62,6 +61,26 @@ export function createHttpServer(
       return sendJson(res, 200, {
         status: "ok",
       });
+    }
+
+    if (pathname === "/auth/browser/login" && req.method === "GET") {
+      if (!browserAuthHandler) {
+        return sendJson(res, 503, {
+          error: "Browser authentication unavailable",
+        });
+      }
+
+      return browserAuthHandler.login(res);
+    }
+
+    if (pathname === "/auth/browser/callback" && req.method === "GET") {
+      if (!browserAuthHandler) {
+        return sendJson(res, 503, {
+          error: "Browser authentication unavailable",
+        });
+      }
+
+      return browserAuthHandler.callback(req, res, url);
     }
 
     if (pathname === "/auth/telegram" && req.method === "POST") {

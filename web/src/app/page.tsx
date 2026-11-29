@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Music } from "@/types/music";
+import { authenticateTelegram } from "@/lib/telegram-auth";
 
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds)) return "0:00";
@@ -25,25 +26,52 @@ export default function Home() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [userName, setUserName] = useState<string | null>(null);
 
   async function loadMusic() {
+    if (!authenticated) return;
+
     setLoading(true);
     setError(null);
 
     try {
       const response = await fetch("/api/music", {
         cache: "no-store",
+        credentials: "same-origin",
       });
 
+      if (response.status === 401) {
+        const audio = audioRef.current;
+
+        if (audio) {
+          audio.pause();
+          audio.removeAttribute("src");
+          audio.load();
+        }
+
+        setAuthenticated(false);
+        setMusicList([]);
+        setCurrentTrack(null);
+        setUserName(null);
+        setIsPlaying(false);
+        setCurrentTime(0);
+        setDuration(0);
+
+        throw new Error("Session expired. Close and reopen MusicFlow.");
+      }
+
       if (!response.ok) {
-        throw new Error("Unable to load music");
+        throw new Error("Unable to load music library");
       }
 
       const data: Music[] = await response.json();
 
       setMusicList(data);
-    } catch {
-      setError("Unable to load music library");
+    } catch (error) {
+      setError(
+        error instanceof Error ? error.message : "Unable to load music library",
+      );
     } finally {
       setLoading(false);
     }
@@ -52,26 +80,44 @@ export default function Home() {
   useEffect(() => {
     const controller = new AbortController();
 
-    async function fetchInitialMusic() {
+    async function initialize() {
       try {
+        const user = await authenticateTelegram();
+
+        if (controller.signal.aborted) return;
+
         const response = await fetch("/api/music", {
           cache: "no-store",
+          credentials: "same-origin",
           signal: controller.signal,
         });
 
+        if (response.status === 401) {
+          throw new Error("Session unavailable. Close and reopen MusicFlow.");
+        }
+
         if (!response.ok) {
-          throw new Error("Unable to load music");
+          throw new Error("Unable to load music library");
         }
 
         const data: Music[] = await response.json();
 
-        if (!controller.signal.aborted) {
-          setMusicList(data);
-        }
-      } catch {
-        if (!controller.signal.aborted) {
-          setError("Unable to load music library");
-        }
+        if (controller.signal.aborted) return;
+
+        setUserName(user.firstName);
+        setAuthenticated(true);
+        setMusicList(data);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+
+        setAuthenticated(false);
+        setMusicList([]);
+
+        setError(
+          error instanceof Error
+            ? error.message
+            : "Unable to initialize MusicFlow",
+        );
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -79,7 +125,7 @@ export default function Home() {
       }
     }
 
-    void fetchInitialMusic();
+    void initialize();
 
     return () => {
       controller.abort();
@@ -87,6 +133,7 @@ export default function Home() {
   }, []);
 
   async function playTrack(track: Music) {
+    if (!authenticated) return;
     const audio = audioRef.current;
 
     if (!audio) return;
@@ -180,13 +227,16 @@ export default function Home() {
             <h1 className="text-3xl font-bold">MusicFlow</h1>
 
             <p className="mt-2 text-sm text-zinc-400">
-              Telegram-powered music library
+              {userName
+                ? `Welcome, ${userName}`
+                : "Telegram-powered music library"}
             </p>
           </div>
 
           <button
             onClick={() => void loadMusic()}
-            className="rounded-lg bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700"
+            disabled={!authenticated || loading}
+            className="rounded-lg bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700 disabled:opacity-40"
           >
             Refresh
           </button>
@@ -202,9 +252,15 @@ export default function Home() {
           Your Library · {musicList.length} tracks
         </h2>
 
-        {loading && <p className="text-zinc-400">Loading...</p>}
+        {loading && (
+          <p className="text-zinc-400">
+            {authenticated
+              ? "Loading your library..."
+              : "Authenticating with Telegram..."}
+          </p>
+        )}
 
-        {!loading && musicList.length === 0 && (
+        {authenticated && !loading && musicList.length === 0 && (
           <div className="rounded-xl border border-zinc-800 p-8 text-center text-zinc-400">
             Send an audio file to your Telegram bot, then refresh this page.
           </div>
@@ -310,9 +366,17 @@ export default function Home() {
               aria-label="Previous track"
               onClick={() => changeTrack(-1)}
               disabled={!musicList.length}
-              className="text-xl disabled:opacity-40"
+              className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500 text-black disabled:opacity-40"
             >
-              ⏮
+              <svg
+                aria-hidden="true"
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+              >
+                <path d="M6 5h3v14H6zM19 5 9 12l10 7z" />
+              </svg>
             </button>
 
             <button
@@ -321,16 +385,44 @@ export default function Home() {
               disabled={!musicList.length}
               className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500 text-xl text-black disabled:opacity-40"
             >
-              {isPlaying ? "Ⅱ" : "▶"}
+              {isPlaying ? (
+                <svg
+                  aria-hidden="true"
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                >
+                  <path d="M7 5h4v14H7zM13 5h4v14h-4z" />
+                </svg>
+              ) : (
+                <svg
+                  aria-hidden="true"
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                >
+                  <path d="M8 5v14l12-7z" />
+                </svg>
+              )}
             </button>
 
             <button
               aria-label="Next track"
               onClick={() => changeTrack(1)}
               disabled={!musicList.length}
-              className="text-xl disabled:opacity-40"
+              className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500 text-black disabled:opacity-40"
             >
-              ⏭
+              <svg
+                aria-hidden="true"
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+              >
+                <path d="M15 5h3v14h-3zM5 5l10 7-10 7z" />
+              </svg>
             </button>
           </div>
 

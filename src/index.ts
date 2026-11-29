@@ -1,9 +1,12 @@
 import "dotenv/config";
+
 import { Bot } from "grammy";
+
 import { mapAudioToMusic } from "./mappers/audio.mapper.js";
 import { TelegramFileService } from "./services/telegram-file.service.js";
 import { MusicRepository } from "./repositories/music.repository.js";
 import { createHttpServer } from "./http/server.js";
+import { MusicStreamService } from "./services/music-stream.service.js";
 
 const token = process.env.BOT_TOKEN;
 
@@ -11,13 +14,22 @@ if (!token) {
   throw new Error("BOT_TOKEN is not defined");
 }
 
+const PORT = 3001;
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+
 const bot = new Bot(token);
 
 const telegramFileService = new TelegramFileService(bot.api, token);
 
+const musicStreamService = new MusicStreamService(telegramFileService);
+
 const musicRepository = new MusicRepository();
 
-const httpServer = createHttpServer(musicRepository);
+const {
+  server: httpServer,
+  abortActiveStreams,
+  getActiveStreamCount,
+} = createHttpServer(musicRepository, musicStreamService);
 
 bot.command("start", async (ctx) => {
   await ctx.reply("Welcome to MusicFlow! 🎵");
@@ -28,10 +40,11 @@ bot.on("message:audio", async (ctx) => {
 
   musicRepository.save(music);
 
-  console.log("Music metadata:");
-  console.dir(music, { depth: null });
-
-  console.log("Total music:", musicRepository.count());
+  console.log("Music received:", {
+    title: music.title,
+    artist: music.artist,
+    totalMusic: musicRepository.count(),
+  });
 
   await ctx.reply(
     `🎵 ${music.title}\n` +
@@ -39,30 +52,6 @@ bot.on("message:audio", async (ctx) => {
       `⏱ ${music.duration} seconds`,
   );
 });
-
-bot.catch((error) => {
-  console.error("Bot error:", error);
-});
-
-async function shutdown(signal: string): Promise<void> {
-  console.log(`${signal} received`);
-
-  httpServer.close();
-
-  await bot.stop();
-
-  console.log("Shutdown initiated");
-}
-
-process.once("SIGINT", () => {
-  void shutdown("SIGINT").catch(console.error);
-});
-
-process.once("SIGTERM", () => {
-  void shutdown("SIGTERM").catch(console.error);
-});
-
-console.log("Before bot.start");
 
 bot.command("library", async (ctx) => {
   const musicList = musicRepository.findAll();
@@ -79,14 +68,83 @@ bot.command("library", async (ctx) => {
   await ctx.reply(message);
 });
 
-httpServer.listen(3001, "127.0.0.1", () => {
-  console.log("HTTP server is running at http://127.0.0.1:3001");
+bot.catch(() => {
+  console.error("Bot middleware error");
 });
 
-await bot.start({
-  onStart: (botInfo) => {
-    console.log(`Bot @${botInfo.username} is running`);
-  },
+let isShuttingDown = false;
+
+async function shutdown(signal: string): Promise<void> {
+  if (isShuttingDown) {
+    return;
+  }
+
+  isShuttingDown = true;
+
+  console.log(`${signal} received`);
+
+  console.log("Shutdown started:", {
+    activeStreams: getActiveStreamCount(),
+  });
+
+  const forceShutdown = setTimeout(() => {
+    console.error("Shutdown timeout exceeded");
+
+    httpServer.closeAllConnections();
+
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+
+  try {
+    const closeServer = new Promise<void>((resolve, reject) => {
+      httpServer.close((error) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+
+        resolve();
+      });
+    });
+
+    abortActiveStreams();
+
+    await Promise.all([closeServer, bot.stop()]);
+
+    console.log("Shutdown completed");
+  } catch {
+    console.error("Shutdown failed");
+
+    httpServer.closeAllConnections();
+
+    process.exitCode = 1;
+  } finally {
+    clearTimeout(forceShutdown);
+  }
+}
+
+process.once("SIGINT", () => {
+  void shutdown("SIGINT");
 });
 
-console.log("After bot.start");
+process.once("SIGTERM", () => {
+  void shutdown("SIGTERM");
+});
+
+httpServer.listen(PORT, "127.0.0.1", () => {
+  console.log(`HTTP server is running at http://127.0.0.1:${PORT}`);
+});
+
+try {
+  await bot.start({
+    onStart: (botInfo) => {
+      console.log(`Bot @${botInfo.username} is running`);
+    },
+  });
+} catch {
+  console.error("Bot polling failed");
+
+  process.exitCode = 1;
+
+  await shutdown("BOT_FAILURE");
+}

@@ -38,6 +38,14 @@ export function createHttpServer(
 
     const pathname = url.pathname;
 
+    const userId = 0;
+
+    if (pathname === "/music" || pathname.startsWith("/music/")) {
+      return sendJson(res, 401, {
+        error: "Authentication Required",
+      });
+    }
+
     if (req.method !== "GET") {
       res.setHeader("Allow", "GET");
 
@@ -53,7 +61,7 @@ export function createHttpServer(
     }
 
     if (pathname === "/music") {
-      return sendJson(res, 200, musicRepository.findAll());
+      return sendJson(res, 200, musicRepository.findAll(userId));
     }
 
     const streamMatch = pathname.match(/^\/music\/([a-zA-Z0-9_-]+)\/stream$/);
@@ -61,7 +69,7 @@ export function createHttpServer(
     const streamMusicId = streamMatch?.[1];
 
     if (streamMusicId) {
-      const music = musicRepository.findById(streamMusicId);
+      const music = musicRepository.findById(userId, streamMusicId);
 
       if (!music) {
         return sendJson(res, 404, {
@@ -248,7 +256,7 @@ export function createHttpServer(
     const musicId = musicMatch?.[1];
 
     if (musicId) {
-      const music = musicRepository.findById(musicId);
+      const music = musicRepository.findById(userId, musicId);
 
       if (!music) {
         return sendJson(res, 404, {

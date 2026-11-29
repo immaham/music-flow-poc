@@ -35,15 +35,24 @@ bot.command("start", async (ctx) => {
   await ctx.reply("Welcome to MusicFlow! 🎵");
 });
 
+bot.use(async (ctx, next) => {
+  if (ctx.chat?.type !== "private" || !ctx.from) {
+    return;
+  }
+
+  await next();
+});
+
 bot.on("message:audio", async (ctx) => {
+  const userId = ctx.from.id;
+
   const music = mapAudioToMusic(ctx.message.audio);
 
-  musicRepository.save(music);
+  musicRepository.save(userId, music);
 
   console.log("Music received:", {
-    title: music.title,
-    artist: music.artist,
-    totalMusic: musicRepository.count(),
+    userId,
+    totalMusic: musicRepository.count(userId),
   });
 
   await ctx.reply(
@@ -54,7 +63,13 @@ bot.on("message:audio", async (ctx) => {
 });
 
 bot.command("library", async (ctx) => {
-  const musicList = musicRepository.findAll();
+  const userId = ctx.from?.id;
+
+  if (!userId) {
+    return;
+  }
+
+  const musicList = musicRepository.findAll(userId);
 
   if (musicList.length === 0) {
     await ctx.reply("Your music library is empty.");

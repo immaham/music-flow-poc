@@ -96,11 +96,48 @@ export function createHttpServer(
         const upstream = await musicStreamService.openStream(
           music,
           controller.signal,
+          req.headers.range,
         );
 
         clearTimeout(timeout);
 
         controller.signal.throwIfAborted();
+
+        if (upstream.status === 416) {
+          const contentRange = upstream.headers.get("content-range");
+
+          if (contentRange) {
+            res.setHeader("Content-Range", contentRange);
+          }
+
+          await upstream.body?.cancel();
+
+          return sendJson(res, 416, {
+            error: "Range Not Satisfiable",
+          });
+        }
+
+        const contentRange = upstream.headers.get("content-range");
+
+        if (upstream.status === 206 && !contentRange) {
+          await upstream.body?.cancel();
+
+          throw new Error("Invalid upstream partial response");
+        }
+
+        if (contentRange && upstream.status === 206) {
+          res.setHeader("Content-Range", contentRange);
+        }
+
+        if (upstream.status === 206) {
+          res.setHeader("Accept-Ranges", "bytes");
+        } else {
+          const acceptRanges = upstream.headers.get("accept-ranges");
+
+          if (acceptRanges) {
+            res.setHeader("Accept-Ranges", acceptRanges);
+          }
+        }
 
         if (!upstream.body) {
           throw new Error("Audio stream is unavailable");
@@ -123,7 +160,7 @@ export function createHttpServer(
           res.setHeader("Content-Length", contentLength);
         }
 
-        res.statusCode = 200;
+        res.statusCode = upstream.status;
 
         const monitorStream = new Transform({
           transform(chunk: Buffer, _encoding, callback) {
@@ -162,6 +199,8 @@ export function createHttpServer(
           res.removeHeader("Content-Length");
           res.removeHeader("Content-Type");
           res.removeHeader("Cache-Control");
+          res.removeHeader("Content-Range");
+          res.removeHeader("Accept-Ranges");
 
           return sendJson(res, 504, {
             error: "Upstream request timed out",

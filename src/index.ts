@@ -10,6 +10,7 @@ import { MusicStreamService } from "./services/music-stream.service.js";
 import { SessionService } from "./auth/session.service.js";
 import { TelegramOidcService } from "./auth/telegram-oidc.service.js";
 import { BrowserAuthHandler } from "./auth/browser-auth.handler.js";
+import { startResourceMonitor } from "./monitoring/resource-monitor.js";
 
 const token = process.env.BOT_TOKEN;
 
@@ -70,6 +71,14 @@ const {
   token,
   browserAuthHandler,
 );
+
+const stopResourceMonitor =
+  process.env.RESOURCE_MONITOR === "true"
+    ? startResourceMonitor({
+        intervalMs: 2000,
+        getActiveStreamCount,
+      })
+    : undefined;
 
 bot.command("start", async (ctx) => {
   await ctx.reply("Welcome to MusicFlow! 🎵");
@@ -135,6 +144,8 @@ async function shutdown(signal: string): Promise<void> {
   }
 
   isShuttingDown = true;
+
+  stopResourceMonitor?.();
 
   console.log(`${signal} received`);
 
